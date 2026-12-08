@@ -40,6 +40,10 @@ func _init() -> void:
 
 	check(s.nodes["street_northside"].connections.has("street_uptown"),
 		"улицы Нортсайда и Аптауна смежны")
+	check(s.nodes["street_northside"].connections.has("street_easttown"),
+		"улицы Нортсайда и Исттауна смежны")
+	check(not s.nodes["street_northside"].connections.has("street_downtown"),
+		"диагональные районы не смежны")
 
 	# --- проверки навыков
 	var inv = s.investigators[0]

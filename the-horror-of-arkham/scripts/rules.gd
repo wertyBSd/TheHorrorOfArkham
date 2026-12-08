@@ -76,12 +76,20 @@ func _build_nodes() -> void:
 				"special": loc.get("special", ""),
 			}
 			nodes[sid].connections.append(lid)
-	# кольцо улиц по часовой стрелке
-	for i in districts.size():
-		var cur: String = "street_" + districts[i].id
-		var nxt: String = "street_" + districts[(i + 1) % districts.size()].id
-		nodes[cur].connections.append(nxt)
-		nodes[nxt].connections.append(cur)
+	# дороги: улицы смежных районов на сетке 3x3
+	var by_cell: Dictionary = {}
+	for d in districts:
+		by_cell[DB.LAYOUT[d.id]] = d.id
+	for d in districts:
+		var cell: Vector2i = DB.LAYOUT[d.id]
+		var cur: String = "street_" + d.id
+		for step in [Vector2i(1, 0), Vector2i(0, 1)]:
+			var other_cell: Vector2i = cell + step
+			if not by_cell.has(other_cell):
+				continue
+			var nxt: String = "street_" + str(by_cell[other_cell])
+			nodes[cur].connections.append(nxt)
+			nodes[nxt].connections.append(cur)
 	# небо: уличная зона, смежная с любой улицей (для летающих монстров)
 	var streets: Array = []
 	for d in districts:
