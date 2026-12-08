@@ -31,11 +31,29 @@ var region_rects: Dictionary = {}
 var name_rects: Dictionary = {}
 var district_color: Dictionary = {}
 var font: Font
+var _time: float = 0.0
+var flash_id: String = ""
+var flash_time: float = 0.0
+var flash_ok: bool = false
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	font = ThemeDB.fallback_font
 	resized.connect(_layout)
+
+func _process(delta: float) -> void:
+	if not reachable.is_empty():
+		_time += delta
+		queue_redraw()
+	if flash_time > 0.0:
+		flash_time = maxf(0.0, flash_time - delta)
+		queue_redraw()
+
+func flash_node(node_id: String, ok: bool) -> void:
+	flash_id = node_id
+	flash_ok = ok
+	flash_time = 0.55
+	queue_redraw()
 
 func setup(game_state) -> void:
 	state = game_state
@@ -214,11 +232,19 @@ func _draw_street(district: Dictionary) -> void:
 	var col: Color = district_color[district.id]
 	var hovered: bool = hover_node == sid
 	var r: float = 15.0
+	var pulse: float = 0.5 + 0.5 * sin(_time * 3.4)
 	if reachable.has(sid):
-		draw_circle(center, r + 12.0, Color(0.85, 0.78, 0.42, 0.10))
-		draw_arc(center, r + 10.0, 0.0, TAU, 40, Color("#e8d98a"), 3.0, true)
+		draw_circle(center, r + 12.0 + pulse * 3.0,
+			Color(0.85, 0.78, 0.42, 0.05 + 0.06 * pulse))
+		draw_arc(center, r + 10.0 + pulse * 2.0, 0.0, TAU, 40,
+			Color("#e8d98a"), 2.0 + 1.6 * pulse, true)
 	if active_node == sid:
 		draw_arc(center, r + 14.0, 0.0, TAU, 40, Color("#fff3c4"), 2.0, true)
+	if flash_time > 0.0 and flash_id == sid:
+		var fc: Color = Color("#7fd18a") if flash_ok else Color("#e07a7a")
+		var k: float = flash_time / 0.55
+		draw_arc(center, r + 17.0 + (1.0 - k) * 8.0, 0.0, TAU, 36,
+			Color(fc.r, fc.g, fc.b, k), 3.0, true)
 	if hovered:
 		draw_arc(center, r + 6.0, 0.0, TAU, 32, Color(1, 1, 1, 0.35), 2.0, true)
 	draw_circle(center, r + 2.0, Color(0.06, 0.07, 0.09, 0.95), true, -1.0, true)
@@ -237,11 +263,19 @@ func _draw_location(node_id: String) -> void:
 	var pos: Vector2 = node_pos[node_id]
 	var r: float = node_radius
 	var is_hover: bool = hover_node == node_id
+	var pulse: float = 0.5 + 0.5 * sin(_time * 3.4)
 	if reachable.has(node_id):
-		draw_circle(pos, r + 12.0, Color(0.85, 0.78, 0.42, 0.09))
-		draw_arc(pos, r + 10.0, 0.0, TAU, 48, Color("#e8d98a"), 3.0, true)
+		draw_circle(pos, r + 12.0 + pulse * 3.0,
+			Color(0.85, 0.78, 0.42, 0.04 + 0.06 * pulse))
+		draw_arc(pos, r + 10.0 + pulse * 2.0, 0.0, TAU, 48,
+			Color("#e8d98a"), 2.0 + 1.6 * pulse, true)
 	if active_node == node_id:
 		draw_arc(pos, r + 14.0, 0.0, TAU, 48, Color("#fff3c4"), 2.0, true)
+	if flash_time > 0.0 and flash_id == node_id:
+		var fc: Color = Color("#7fd18a") if flash_ok else Color("#e07a7a")
+		var k: float = flash_time / 0.55
+		draw_arc(pos, r + 17.0 + (1.0 - k) * 8.0, 0.0, TAU, 44,
+			Color(fc.r, fc.g, fc.b, k), 3.0, true)
 	if is_hover:
 		draw_arc(pos, r + 5.0, 0.0, TAU, 40, Color(1, 1, 1, 0.35), 2.0, true)
 	if n.gate != null:

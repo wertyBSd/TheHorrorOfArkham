@@ -1,0 +1,4 @@
+# сырые результаты генерации графики (в игру попадают PNG из
+# the-horror-of-arkham/assets/art/ — см. ART_PROMPTS.md)
+/art/
+/temp/

@@ -6,6 +6,7 @@ const DE := preload("res://scripts/data_encounters.gd")
 const DM := preload("res://scripts/data_mythos.gd")
 const Rules := preload("res://scripts/rules.gd")
 const BoardScene := preload("res://scripts/board.gd")
+const Art := preload("res://scripts/art.gd")
 
 const PHASE_NAMES := [
 	"I. Передышка",
@@ -35,6 +36,8 @@ var _mode: String = "idle"
 var _log_printed: int = 0
 var _active: bool = false
 var _autoplay: bool = false
+var _hint_override: String = ""
+var _help_shown: bool = false
 
 # ---------------------------------------------------------------- меню
 
@@ -59,6 +62,20 @@ func _ready() -> void:
 	if "--shot-move" in OS.get_cmdline_args():
 		_start_pressed(2, 0)
 		_capture_move()
+	if "--shot-help" in OS.get_cmdline_args():
+		_start_pressed(2, 0)
+		_capture_later("res://shots/help.png", 1.2)
+	if "--shot-art" in OS.get_cmdline_args():
+		_start_pressed(2, 0)
+		_capture_art()
+
+func _capture_art() -> void:
+	await get_tree().create_timer(0.4).timeout
+	_clear_modal()
+	var body: String = "[b]Гуль[/b]\nБой -1 · Ужас -1\nУрон 1 · ужас 1 · стойкость 1\n\nЗдоровье: 5 · Рассудок: 5"
+	_dialog("Бой: Гуль", body, ["Атаковать", "Уклоняться"], Art.monster("ghoul"), 520)
+	await get_tree().create_timer(0.8).timeout
+	_save_screenshot("res://shots/art_combat.png")
 
 func _capture_move() -> void:
 	var waited: float = 0.0
@@ -98,6 +115,19 @@ func _build_menu() -> void:
 	menu_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(menu_layer)
 
+	var menu_art: Texture2D = Art.menu_bg()
+	if menu_art != null:
+		var art_rect := TextureRect.new()
+		art_rect.texture = menu_art
+		art_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		art_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		art_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+		menu_layer.add_child(art_rect)
+		var shade := ColorRect.new()
+		shade.color = Color(0.03, 0.04, 0.05, 0.58)
+		shade.set_anchors_preset(Control.PRESET_FULL_RECT)
+		menu_layer.add_child(shade)
+
 	var title := Label.new()
 	title.text = "УЖАС АРКХЭМА"
 	title.add_theme_font_size_override("font_size", 46)
@@ -117,8 +147,8 @@ func _build_menu() -> void:
 	menu_layer.add_child(sub)
 
 	var panel := PanelContainer.new()
-	panel.position = Vector2(470, 250)
-	panel.size = Vector2(500, 440)
+	panel.position = Vector2(470, 220)
+	panel.size = Vector2(500, 500)
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color("#14171c")
 	sb.border_color = Color("#3a3f47")
@@ -166,7 +196,16 @@ func _build_menu() -> void:
 	start.custom_minimum_size = Vector2(0, 46)
 	start.add_theme_font_size_override("font_size", 18)
 	start.pressed.connect(func(): _start_pressed(count_opt.get_selected_id(), ancient_opt.selected))
+	_style_button(start)
 	vb.add_child(start)
+
+	var help := Button.new()
+	help.text = "Как играть"
+	help.custom_minimum_size = Vector2(0, 36)
+	help.add_theme_font_size_override("font_size", 15)
+	help.pressed.connect(func(): _show_help())
+	_style_button(help)
+	vb.add_child(help)
 
 	var hint := Label.new()
 	hint.text = "Правила: 5 фаз в раунде, проверки навыков на кубиках d6 (5-6 — успех),\nврата, монстры, улики, треки ужаса и безысходности.\n"
@@ -181,6 +220,16 @@ func _build_menu() -> void:
 	hint2.add_theme_font_size_override("font_size", 12)
 	hint2.add_theme_color_override("font_color", Color("#666d76"))
 	vb.add_child(hint2)
+
+func _is_capture_mode() -> bool:
+	for arg in OS.get_cmdline_args():
+		if arg.begins_with("--shot-"):
+			return true
+	return false
+
+func _show_help() -> void:
+	var body: String = "[b]Цель[/b]\nЗакрыть врата и не дать Древнему проснуться. Победа — 6 знаков Древних или все врата закрыты при достаточном числе трофеев.\n\n[b]Что нажимать[/b]\n1. В окне «Передышка» нажмите [b]«Закончить передышку»[/b] (или сначала подвиньте навыки).\n2. В фазе движения кликайте [b]только по подсвеченным[/b] соседним локациям. Справа есть кнопка [b]«Закончить движение»[/b].\n3. Остальные фазы идут сами: читайте окно контакта и выбирайте вариант.\n\n[b]Важно[/b]\nПока открыто окно, карта заблокирована — сначала нажмите кнопку в окне. Если кликнуть по не подсвеченной локации, она мигнёт красным.\n\n[b]Проверки[/b]\nУспех — 5 или 6 на d6. Улику можно потратить на +1 кубик. В бою сначала проверка Воли, потом Боя."
+	await _dialog("Как играть", body, ["Понятно"], null, 620)
 
 func _start_pressed(player_count: int, ancient_index: int) -> void:
 	if _active:
@@ -282,8 +331,32 @@ func _flat(bg: Color, border: Color) -> StyleBoxFlat:
 	sb.set_corner_radius_all(6)
 	return sb
 
+func _style_button(btn: Button) -> void:
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = Color("#232830")
+	normal.border_color = Color("#6f6440")
+	normal.set_border_width_all(1)
+	normal.set_corner_radius_all(5)
+	normal.content_margin_left = 10
+	normal.content_margin_right = 10
+	normal.content_margin_top = 6
+	normal.content_margin_bottom = 6
+	btn.add_theme_stylebox_override("normal", normal)
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = Color("#2c333c")
+	hover.border_color = Color("#d7c46b")
+	btn.add_theme_stylebox_override("hover", hover)
+	var pressed := normal.duplicate() as StyleBoxFlat
+	pressed.bg_color = Color("#3a3220")
+	pressed.border_color = Color("#f0df9a")
+	btn.add_theme_stylebox_override("pressed", pressed)
+	btn.add_theme_color_override("font_color", Color("#ded7c6"))
+	btn.add_theme_color_override("font_hover_color", Color("#fff3c4"))
+	btn.add_theme_color_override("font_pressed_color", Color("#fff3c4"))
+
 func _on_board_clicked(node_id: String) -> void:
 	if _mode == "move":
+		board.flash_node(node_id, board.reachable.has(node_id))
 		input_taken.emit("move", node_id)
 
 func _wait_input() -> Array:
@@ -311,7 +384,7 @@ func _clear_modal() -> void:
 		modal_layer.queue_free()
 	modal_layer = null
 
-func _dialog(title: String, body: String, options: Array) -> int:
+func _dialog(title: String, body: String, options: Array, art: Texture2D = null, min_height: float = 0.0) -> int:
 	_clear_modal()
 	modal_layer = Control.new()
 	modal_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -323,7 +396,8 @@ func _dialog(title: String, body: String, options: Array) -> int:
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
 	modal_layer.add_child(dim)
 
-	var height: float = clampf(210.0 + options.size() * 48.0, 380.0, 680.0)
+	var base: float = 340.0 if art != null else 210.0
+	var height: float = maxf(clampf(base + options.size() * 48.0, 380.0, 700.0), min_height)
 	var panel := PanelContainer.new()
 	panel.position = Vector2(370, (900.0 - height) / 2.0)
 	panel.size = Vector2(700, height)
@@ -350,9 +424,23 @@ func _dialog(title: String, body: String, options: Array) -> int:
 	var body_label := RichTextLabel.new()
 	body_label.bbcode_enabled = true
 	body_label.text = body
-	body_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	body_label.add_theme_font_size_override("font_size", 16)
-	vb.add_child(body_label)
+	if art != null:
+		var row := HBoxContainer.new()
+		row.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		row.add_theme_constant_override("separation", 14)
+		var pic := TextureRect.new()
+		pic.texture = art
+		pic.custom_minimum_size = Vector2(210, 220)
+		pic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		pic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		row.add_child(pic)
+		body_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(body_label)
+		vb.add_child(row)
+	else:
+		body_label.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		vb.add_child(body_label)
 
 	for i in options.size():
 		var btn := Button.new()
@@ -360,10 +448,13 @@ func _dialog(title: String, body: String, options: Array) -> int:
 		btn.custom_minimum_size = Vector2(0, 38)
 		btn.focus_mode = Control.FOCUS_NONE
 		btn.pressed.connect(_on_dialog_button.bind(i))
+		_style_button(btn)
 		vb.add_child(btn)
 
 	var idx: int = await dialog_closed
 	_clear_modal()
+	if state != null:
+		refresh_ui()
 	return idx
 
 func _on_dialog_button(index: int) -> void:
@@ -437,11 +528,18 @@ func refresh_ui() -> void:
 	status_label.text = _status_text()
 	board.refresh()
 	_clear(sidebar_actions)
+	var help_btn := Button.new()
+	help_btn.text = "? Как играть"
+	help_btn.custom_minimum_size = Vector2(0, 30)
+	help_btn.pressed.connect(func(): _show_help())
+	_style_button(help_btn)
+	sidebar_actions.add_child(help_btn)
 	if _mode == "move":
 		var b := Button.new()
 		b.text = "Закончить движение"
 		b.custom_minimum_size = Vector2(0, 36)
 		b.pressed.connect(func(): input_taken.emit("end_move", null))
+		_style_button(b)
 		sidebar_actions.add_child(b)
 	_clear(sidebar_investigators)
 	for inv in state.investigators:
@@ -459,19 +557,23 @@ func _status_text() -> String:
 		state.monsters_on_board(), state.monster_limit(), state.nodes["sky"].monsters.size()])
 	if not state.current_mythos.is_empty():
 		lines.append("[color=#8d939b]Миф: [i]%s[/i] — %s[/color]" % [state.current_mythos.title, state.current_mythos.text])
-	lines.append("[color=#c9a227]%s[/color]" % _hint_text())
+	lines.append("[font_size=15][b][color=#e0c060]%s[/color][/b][/font_size]" % _hint_text())
 	return "\n".join(lines)
 
 func _hint_text() -> String:
+	if modal_layer != null and is_instance_valid(modal_layer):
+		return "Окно открыто: выберите один из вариантов в окне."
+	if _hint_override != "":
+		return _hint_override
 	if state.final_battle:
 		return "Древний пробудился. Осталось нанести ему %d урона." % state.ancient_hp
 	if _mode == "move":
 		return "Кликните по подсвеченной локации, чтобы идти. Осталось шагов: %d." % current_inv.get("moves_left", 0)
 	match current_phase:
-		0: return "Передышка: настройте навыки и соберитесь с силами."
-		1: return "Фаза движения: сыщики идут по улицам Аркхэма."
-		2: return "Контакты в Аркхэме: локации, врата, улики."
-		3: return "Контакты в Иных мирах."
+		0: return "В окне «Передышка» выберите сдвиг навыка или нажмите «Закончить передышку»."
+		1: return "Фаза движения: кликайте по подсвеченным локациям, справа — «Закончить движение»."
+		2: return "Контакты в Аркхэме: читайте окно и выбирайте вариант."
+		3: return "Контакты в Иных мирах: читайте окно и выбирайте вариант."
 		4: return "Фаза Мифа: новые врата, монстры, события."
 	return ""
 
@@ -491,9 +593,24 @@ func _investigator_panel(inv: Dictionary) -> PanelContainer:
 	sb.content_margin_bottom = 5
 	panel.add_theme_stylebox_override("panel", sb)
 
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 7)
+	panel.add_child(row)
+
+	var portrait: Texture2D = Art.portrait(inv.id)
+	if portrait != null:
+		var pic := TextureRect.new()
+		pic.texture = portrait
+		pic.custom_minimum_size = Vector2(52, 64)
+		pic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		pic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		row.add_child(pic)
+
 	var vb := VBoxContainer.new()
 	vb.add_theme_constant_override("separation", 1)
-	panel.add_child(vb)
+	vb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(vb)
+
 	var color: String = inv.get("color", "#ffffff")
 	var head := Label.new()
 	head.text = "%s — %s%s" % [inv.name, inv.title, "" if inv.alive else " · ПОГИБ"]
@@ -552,6 +669,10 @@ func _investigator_panel(inv: Dictionary) -> PanelContainer:
 # ---------------------------------------------------------------- игровой цикл
 
 func _start_game() -> void:
+	if not _help_shown and not _autoplay and \
+			(not _is_capture_mode() or "--shot-help" in OS.get_cmdline_args()):
+		_help_shown = true
+		await _show_help()
 	await _resolve_mythos(true)
 	while not state.game_finished and not state.final_battle:
 		await _run_round()
@@ -621,13 +742,14 @@ func _rest_dialog(inv: Dictionary) -> void:
 			moves.append({"from": a, "to": b})
 			options.append("%s + / %s −" % [DC.SKILLS[a], DC.SKILLS[b]])
 			moves.append({"from": b, "to": a})
-		options.append("Готово")
 		var choice: int = await _dialog("Передышка: %s" % inv.name, body, options)
-		if choice == 0 or choice == options.size() - 1:
+		if choice == 0:
 			break
 		var mv: Dictionary = moves[choice - 1]
 		if state.shift_skill(inv, mv.from, mv.to):
 			_say("%s переставляет навыки." % inv.name)
+		else:
+			_say("Собранность закончилась: сдвиг недоступен.")
 		refresh_ui()
 	inv.focus_left = 0
 	refresh_ui()
@@ -665,6 +787,7 @@ func _move_investigator(inv: Dictionary) -> void:
 		return
 	inv.moves_left = state.skill(inv, "speed")
 	_mode = "move"
+	_hint_override = ""
 	while inv.moves_left > 0 and inv.alive:
 		var options: Array = _reachable(inv.node)
 		board.set_reachable(options)
@@ -675,7 +798,10 @@ func _move_investigator(inv: Dictionary) -> void:
 			break
 		var dest: String = str(a[1])
 		if not options.has(dest):
+			_hint_override = "Сюда идти нельзя: подсвечены только соседние локации. Осталось шагов: %d." % inv.moves_left
+			refresh_ui()
 			continue
+		_hint_override = ""
 		if state.nodes[inv.node].monsters.size() > 0:
 			var can_leave: bool = await _leave_monsters(inv)
 			if not can_leave:
@@ -691,6 +817,7 @@ func _move_investigator(inv: Dictionary) -> void:
 		if state.nodes[dest].monsters.size() > 0:
 			inv.moves_left = 0
 	_mode = "idle"
+	_hint_override = ""
 	board.set_reachable([])
 	board.set_active_node("")
 	if not inv.alive:
@@ -768,7 +895,7 @@ func _combat(inv: Dictionary, m: Dictionary, node_id: String) -> String:
 	while inv.alive:
 		var body: String = _monster_body(m) + "\n\nЗдоровье: %d · Рассудок: %d" % [
 			inv.health_current, inv.sanity_current]
-		var choice: int = await _dialog("Бой: %s" % m.name, body, ["Атаковать", "Уклоняться"])
+		var choice: int = await _dialog("Бой: %s" % m.name, body, ["Атаковать", "Уклоняться"], Art.monster(m.id))
 		if choice == 1:
 			var ev: Dictionary = await _check(inv, "sneak", int(m.awareness), 1,
 				"Уклонение от %s" % m.name)
@@ -806,7 +933,7 @@ func _leave_monsters(inv: Dictionary) -> bool:
 	var choice: int = await _dialog("Монстр на пути",
 		"В %s вас ждёт %s. Уйти, сразиться или остаться?" % [
 			state.nodes[inv.node].name, m.name],
-		["Уклоняться", "Сражаться", "Остаться"])
+		["Уклоняться", "Сражаться", "Остаться"], Art.monster(m.id))
 	if choice == 2:
 		inv.moves_left = 0
 		_say("%s решает не двигаться." % inv.name)
@@ -832,7 +959,7 @@ func _end_move_monsters(inv: Dictionary) -> void:
 	var m: Dictionary = state.nodes[inv.node].monsters[0]
 	var choice: int = await _dialog("Монстры рядом",
 		"Движение окончено в одной локации с %s. Отступить или сразиться?" % m.name,
-		["Уклоняться", "Сражаться"])
+		["Уклоняться", "Сражаться"], Art.monster(m.id))
 	if choice == 0:
 		var ev: Dictionary = await _check(inv, "sneak", int(m.awareness), 1, "Уклонение")
 		if ev.success:
@@ -848,7 +975,7 @@ func _end_move_monsters(inv: Dictionary) -> void:
 	await _combat(inv, m, inv.node)
 
 func _confront_monster(inv: Dictionary, m: Dictionary) -> void:
-	var choice: int = await _dialog("Монстр!", _monster_body(m), ["Сражаться", "Уклоняться"])
+	var choice: int = await _dialog("Монстр!", _monster_body(m), ["Сражаться", "Уклоняться"], Art.monster(m.id))
 	if choice == 1:
 		var ev: Dictionary = await _check(inv, "sneak", int(m.awareness), 1, "Уклонение")
 		if ev.success:
@@ -1050,7 +1177,7 @@ func _final_battle_loop() -> void:
 	await _dialog("Древний пробудился",
 		"[b]%s[/b]\n\n%s\n\nОсталось нанести урона: %d.\nКаждый успех проверки Боя снимает 1." % [
 			state.ancient.name, state.ancient.text, state.ancient_hp],
-		["К бою"])
+		["К бою"], Art.ancient(state.ancient.id))
 	while not state.game_finished:
 		for inv in _turn_order():
 			if not inv.alive:
@@ -1059,7 +1186,7 @@ func _final_battle_loop() -> void:
 			refresh_ui()
 			var body: String = "[b]%s[/b]\nБой %d (модификатор Древнего %+d)\nОсталось урона: %d" % [
 				inv.name, state.skill(inv, "fight"), int(state.ancient.combat_mod), state.ancient_hp]
-			await _dialog("Битва с %s" % state.ancient.name, body, ["Атаковать"])
+			await _dialog("Битва с %s" % state.ancient.name, body, ["Атаковать"], Art.ancient(state.ancient.id))
 			var res: Dictionary = state.final_battle_attack(inv)
 			await _show_roll("Атака: %s" % inv.name, res, body)
 			if state.game_finished:
