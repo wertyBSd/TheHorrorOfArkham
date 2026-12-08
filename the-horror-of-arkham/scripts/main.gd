@@ -1043,7 +1043,7 @@ func _arkham_encounter(inv: Dictionary) -> void:
 		actions.append("leave")
 		var body: String = "Врата в %s. Вы вернулись сюда из Иного мира и можете попытаться " \
 			% world2.get("name", "?") + "закрыть их или запечатать навсегда.\n\nУлик у вас: %d." % inv.clues
-		var choice: int = await _dialog("Врата: %s" % n.name, body, options)
+		var choice: int = await _dialog("Врата: %s" % n.name, body, options, Art.world(str(n.gate.world)))
 		var act: String = actions[choice]
 		if act == "close":
 			var res: Dictionary = await _check(inv, "lore", int(n.gate.modifier), 1, "Закрытие врат")
@@ -1076,7 +1076,7 @@ func _arkham_encounter(inv: Dictionary) -> void:
 	if state.is_shop_open(inv.node) and inv.money >= 2:
 		options.append("Купить снаряжение ($2)")
 		acts.append("buy")
-	var choice: int = await _dialog(enc.title, text, options)
+	var choice: int = await _dialog(enc.title, text, options, Art.location(inv.node))
 	if choice > 0:
 		_apply_special(inv, acts[choice - 1])
 		refresh_ui()
@@ -1119,7 +1119,7 @@ func _apply_special(inv: Dictionary, act: String) -> void:
 func _other_world_encounter(inv: Dictionary) -> void:
 	var enc: Dictionary = state.draw_world_encounter(inv.other_world)
 	var text: String = enc.text
-	await _dialog(enc.title, text, ["Продолжить"])
+	await _dialog(enc.title, text, ["Продолжить"], Art.world(inv.other_world))
 	var res: Dictionary = await _check(inv, str(enc.skill), int(enc.get("mod", 0)), 1, enc.title)
 	var eff: Dictionary = (enc.get("success", {}) if res.success else enc.get("fail", {})).duplicate(true)
 	if inv.other_world != "":

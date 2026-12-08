@@ -10,8 +10,8 @@ assets/art/
   portraits/amanda.png           и т. д. — 6 сыщиков
   ancients/azathoth.png          и т. д. — 5 Древних
   monsters/ghoul.png             и т. д. — 14 монстров
-  worlds/dreamlands.png          Иные миры (пока не выводятся)
-  locations/train_station.png    локации (пока не выводятся)
+  worlds/dreamlands.png          Иные миры
+  locations/train_station.png    локации
 ```
 
 Требования: PNG, sRGB, без текста и водяных знаков. Если картинки нет,
