@@ -22,7 +22,12 @@ const WATER := Color("#1b3745")
 var state
 var reachable: Array = []
 var active_node: String = ""
+var active_inv_id: String = ""
 var hover_node: String = ""
+var advice_path: Array = []
+var advice_target: String = ""
+var show_hints: bool = true
+var ambient: bool = true
 
 var node_pos: Dictionary = {}
 var node_radius: float = 24.0
@@ -32,6 +37,10 @@ var name_rects: Dictionary = {}
 var district_color: Dictionary = {}
 var font: Font
 var _time: float = 0.0
+var _redraw_accum: float = 0.0
+var _vignette_tex: GradientTexture2D = null
+var ripple_node: String = ""
+var ripple_time: float = 0.0
 var flash_id: String = ""
 var flash_time: float = 0.0
 var flash_ok: bool = false
@@ -42,17 +51,42 @@ func _ready() -> void:
 	resized.connect(_layout)
 
 func _process(delta: float) -> void:
-	if not reachable.is_empty():
-		_time += delta
-		queue_redraw()
+	_time += delta
+	if ripple_time > 0.0:
+		ripple_time = maxf(0.0, ripple_time - delta)
 	if flash_time > 0.0:
 		flash_time = maxf(0.0, flash_time - delta)
-		queue_redraw()
+	var animating: bool = ambient or not reachable.is_empty() \
+		or active_node != "" or not advice_path.is_empty() \
+		or flash_time > 0.0 or ripple_time > 0.0
+	if animating:
+		_redraw_accum += delta
+		# ~30 кадров в секунду достаточно для плавной анимации поля
+		if _redraw_accum >= 1.0 / 30.0:
+			_redraw_accum = 0.0
+			queue_redraw()
 
 func flash_node(node_id: String, ok: bool) -> void:
 	flash_id = node_id
 	flash_ok = ok
 	flash_time = 0.55
+	queue_redraw()
+
+func set_advice(path: Array, target: String) -> void:
+	advice_path = path.duplicate()
+	advice_target = target
+	queue_redraw()
+
+func set_hints(on: bool) -> void:
+	show_hints = on
+	queue_redraw()
+
+func set_ambient(on: bool) -> void:
+	ambient = on
+	queue_redraw()
+
+func set_active_inv(inv_id: String) -> void:
+	active_inv_id = inv_id
 	queue_redraw()
 
 func setup(game_state) -> void:
@@ -67,6 +101,9 @@ func set_reachable(ids: Array) -> void:
 	queue_redraw()
 
 func set_active_node(node_id: String) -> void:
+	if node_id != active_node and node_id != "":
+		ripple_node = node_id
+		ripple_time = 0.9
 	active_node = node_id
 	queue_redraw()
 
@@ -115,16 +152,13 @@ func _draw() -> void:
 	if state == null:
 		return
 	name_rects.clear()
-	var bg := StyleBoxFlat.new()
-	bg.bg_color = Color("#0d1116")
-	bg.border_color = Color("#242a31")
-	bg.set_border_width_all(1)
-	bg.set_corner_radius_all(8)
-	draw_style_box(bg, Rect2(Vector2.ZERO, size))
-
+	_draw_background()
 	_draw_title_watermark()
 	_draw_river()
+	_draw_active_district()
 	_draw_roads()
+	if ambient:
+		_draw_fog()
 	for district in DB.DISTRICTS:
 		_draw_district_label(district)
 	for district in DB.DISTRICTS:
@@ -135,7 +169,224 @@ func _draw() -> void:
 		_draw_location(nid)
 	for district in DB.DISTRICTS:
 		_draw_street(district)
+	_draw_advice()
+	_draw_ripple()
+	_draw_active_marker()
 	_draw_compass()
+	if ambient:
+		_draw_motes()
+	_draw_vignette()
+
+func _draw_background() -> void:
+	var bg := StyleBoxFlat.new()
+	bg.bg_color = Color("#0d1116")
+	bg.border_color = Color("#242a31")
+	bg.set_border_width_all(1)
+	bg.set_corner_radius_all(8)
+	draw_style_box(bg, Rect2(Vector2.ZERO, size))
+	# внутренняя рамка «старой карты»
+	var inner := Rect2(Vector2(5, 5), size - Vector2(10, 10))
+	draw_rect(inner, Color(0.55, 0.48, 0.28, 0.10), false, 1.0)
+	# мягкий тёплый свет в центре поля
+	draw_circle(size * Vector2(0.5, 0.42), minf(size.x, size.y) * 0.55,
+		Color(0.55, 0.46, 0.24, 0.020), true, -1.0, true)
+	# уголки
+	var c := Color(0.62, 0.54, 0.32, 0.35)
+	var l: float = 16.0
+	var pts: Array = [
+		[Vector2(10, 10 + l), Vector2(10, 10), Vector2(10 + l, 10)],
+		[Vector2(size.x - 10 - l, 10), Vector2(size.x - 10, 10), Vector2(size.x - 10, 10 + l)],
+		[Vector2(10, size.y - 10 - l), Vector2(10, size.y - 10), Vector2(10 + l, size.y - 10)],
+		[Vector2(size.x - 10 - l, size.y - 10), Vector2(size.x - 10, size.y - 10),
+			Vector2(size.x - 10, size.y - 10 - l)],
+	]
+	for seg in pts:
+		draw_polyline(PackedVector2Array(seg), c, 1.0, true)
+
+func _draw_vignette() -> void:
+	if _vignette_tex == null:
+		var grad := Gradient.new()
+		grad.offsets = PackedFloat32Array([0.0, 0.62, 1.0])
+		grad.colors = PackedColorArray([
+			Color(0, 0, 0, 0.0),
+			Color(0, 0, 0, 0.0),
+			Color(0.01, 0.015, 0.02, 0.55),
+		])
+		var tex := GradientTexture2D.new()
+		tex.gradient = grad
+		tex.fill = GradientTexture2D.FILL_RADIAL
+		tex.fill_from = Vector2(0.5, 0.5)
+		tex.fill_to = Vector2(1.0, 0.5)
+		tex.width = 256
+		tex.height = 256
+		_vignette_tex = tex
+	draw_texture_rect(_vignette_tex, Rect2(Vector2.ZERO, size), false)
+
+func _draw_fog() -> void:
+	# медленно плывущие полосы тумана над городом
+	for i in 5:
+		var period: float = 26.0 + i * 7.0
+		var x: float = fmod(_time * (7.0 + i * 2.0) + i * 173.0, size.x + 360.0) - 180.0
+		var y: float = size.y * (0.22 + 0.15 * i) + sin(_time * 0.35 + i * 1.7) * 16.0
+		var rad: float = 90.0 + i * 22.0
+		var alpha: float = 0.014 - i * 0.0015
+		for j in 5:
+			var ox: float = float(j - 2) * rad * 0.7
+			var oy: float = sin(_time * 0.5 + i + j) * 9.0
+			draw_circle(Vector2(x + ox, y + oy), rad, Color(0.55, 0.64, 0.72, maxf(alpha, 0.0)),
+				true, -1.0, true)
+
+func _draw_motes() -> void:
+	# редкие пылинки/огоньки, чтобы поле «дышало»
+	for i in 18:
+		var base_x: float = fmod(float(i) * 137.5, size.x)
+		var base_y: float = fmod(float(i) * 91.3, size.y)
+		var x: float = base_x + sin(_time * 0.6 + i) * 14.0
+		var y: float = base_y + cos(_time * 0.45 + i * 1.3) * 10.0
+		var tw: float = 0.5 + 0.5 * sin(_time * 2.2 + i * 2.1)
+		var a: float = 0.04 + 0.10 * tw
+		draw_circle(Vector2(x, y), 1.4 + tw * 0.8, Color(0.85, 0.78, 0.5, a), true, -1.0, true)
+
+func _draw_active_district() -> void:
+	if active_node == "" or not state.nodes.has(active_node):
+		return
+	var district_id: String = str(state.nodes[active_node].district)
+	if district_id == "" or not region_rects.has(district_id):
+		return
+	var reg: Rect2 = region_rects[district_id]
+	var rect: Rect2 = reg.grow(-5.0)
+	draw_rect(rect, Color(0.85, 0.78, 0.42, 0.035), true)
+	draw_rect(rect, Color(0.85, 0.78, 0.42, 0.10), false, 1.0)
+	var glow: float = 0.5 + 0.5 * sin(_time * 1.6)
+	draw_circle(reg.get_center(), minf(reg.size.x, reg.size.y) * 0.42,
+		Color(0.85, 0.78, 0.42, 0.020 + 0.012 * glow), true, -1.0, true)
+
+func _flowing_line(a: Vector2, b: Vector2, color: Color, width: float,
+		dash: float, gap: float, speed: float) -> void:
+	var total: float = a.distance_to(b)
+	if total <= 0.5:
+		return
+	var dir: Vector2 = (b - a) / total
+	var period: float = dash + gap
+	var phase: float = fmod(_time * speed, period)
+	var t: float = -phase
+	while t < total:
+		var t0: float = maxf(0.0, t)
+		var t1: float = minf(total, t + dash)
+		if t1 > t0:
+			draw_line(a + dir * t0, a + dir * t1, color, width, true)
+		t += period
+
+func _point_on_path(points: Array, dist: float) -> Vector2:
+	var d: float = dist
+	for i in range(1, points.size()):
+		var a: Vector2 = points[i - 1]
+		var b: Vector2 = points[i]
+		var seg: float = a.distance_to(b)
+		if d <= seg:
+			return a.lerp(b, d / maxf(seg, 0.001))
+		d -= seg
+	return points[points.size() - 1] if not points.is_empty() else Vector2.ZERO
+
+func _draw_advice() -> void:
+	if not show_hints or advice_path.is_empty():
+		return
+	if not node_pos.has(active_node):
+		return
+	var pts: Array = [node_pos[active_node]]
+	for nid in advice_path:
+		if node_pos.has(nid):
+			pts.append(node_pos[nid])
+	if pts.size() < 2:
+		return
+	var flow := Color(0.45, 0.90, 0.58, 0.70)
+	for i in range(1, pts.size()):
+		_flowing_line(pts[i - 1], pts[i], flow, 2.5, 9.0, 7.0, 34.0)
+	# бегущий огонёк по маршруту
+	var total: float = 0.0
+	for i in range(1, pts.size()):
+		total += pts[i - 1].distance_to(pts[i])
+	if total > 4.0:
+		var travel: float = fmod(_time * 95.0, total)
+		var dot: Vector2 = _point_on_path(pts, travel)
+		draw_circle(dot, 7.0, Color(0.55, 1.0, 0.68, 0.10), true, -1.0, true)
+		draw_circle(dot, 3.2, Color(0.72, 1.0, 0.80, 0.90), true, -1.0, true)
+		draw_circle(dot, 1.4, Color(1, 1, 1, 0.95), true, -1.0, true)
+	if not advice_path.is_empty() and node_pos.has(advice_path[0]):
+		var step_pos: Vector2 = node_pos[advice_path[0]]
+		var pulse: float = 0.5 + 0.5 * sin(_time * 4.0)
+		draw_circle(step_pos, node_radius + 15.0 + pulse * 3.0,
+			Color(0.48, 0.92, 0.58, 0.05 + 0.05 * pulse), true, -1.0, true)
+		draw_arc(step_pos, node_radius + 13.0 + pulse * 2.0, 0.0, TAU, 44,
+			Color(0.48, 0.92, 0.58, 0.85), 2.5, true)
+	var target: String = advice_target
+	if target == "" and not advice_path.is_empty():
+		target = str(advice_path[advice_path.size() - 1])
+	if target != "" and node_pos.has(target) and target != active_node:
+		var tpos: Vector2 = node_pos[target]
+		var c: Vector2 = tpos + Vector2(0, -node_radius - 14.0)
+		var col := Color("#7fd18a")
+		var tw: float = 0.5 + 0.5 * sin(_time * 3.6)
+		draw_circle(tpos, node_radius + 8.0 + tw * 3.0,
+			Color(0.50, 0.85, 0.55, 0.05 + 0.05 * tw), true, -1.0, true)
+		draw_colored_polygon(PackedVector2Array([
+			c + Vector2(0, -6), c + Vector2(6, 0), c + Vector2(0, 6), c + Vector2(-6, 0)]), col)
+		var fs: int = 9
+		var text: String = "ЦЕЛЬ"
+		var w: float = font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		draw_string(font, c + Vector2(-w / 2.0, -9.0), text,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
+
+func _draw_ripple() -> void:
+	if ripple_time <= 0.0 or ripple_node == "" or not node_pos.has(ripple_node):
+		return
+	var k: float = 1.0 - ripple_time / 0.9
+	var pos: Vector2 = node_pos[ripple_node]
+	var r: float = 15.0 if ripple_node.begins_with("street_") else node_radius
+	for i in 2:
+		var rr: float = r + 8.0 + k * (30.0 + i * 16.0)
+		var a: float = (1.0 - k) * (0.55 - i * 0.18)
+		draw_arc(pos, rr, 0.0, TAU, 44, Color(0.85, 0.78, 0.42, maxf(a, 0.0)),
+			2.0, true)
+
+func _draw_active_marker() -> void:
+	if active_node == "" or not node_pos.has(active_node):
+		return
+	var pos: Vector2 = node_pos[active_node]
+	var r: float = 15.0 if active_node.begins_with("street_") else node_radius
+	var pulse: float = 0.5 + 0.5 * sin(_time * 4.2)
+	var col := Color("#ffdf7e")
+	if ambient:
+		draw_circle(pos, r + 24.0 + pulse * 5.0,
+			Color(1.0, 0.87, 0.49, 0.025 + 0.03 * pulse), true, -1.0, true)
+	draw_arc(pos, r + 11.0 + pulse * 3.5, 0.0, TAU, 48,
+		Color(col.r, col.g, col.b, 0.40 + 0.30 * pulse), 2.5, true)
+	draw_arc(pos, r + 15.5, 0.0, TAU, 48, Color(col.r, col.g, col.b, 0.22), 1.0, true)
+	var text: String = "ВЫ ЗДЕСЬ"
+	var fs: int = 9
+	var w: float = font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x + 12.0
+	var above := Rect2(pos.x - w / 2.0, pos.y - r - 35.0, w, 14.0)
+	var compass_zone := Rect2(Vector2(size.x - 58.0, 16.0), Vector2(48.0, 46.0))
+	var side_mode: bool = above.position.y < 4.0 or above.end.x > size.x - 6.0 \
+		or above.intersects(compass_zone)
+	var rect := Rect2()
+	var above_mode: bool = not side_mode
+	if side_mode:
+		var right := Rect2(pos.x + r + 10.0, pos.y - 7.0, w, 14.0)
+		if right.end.x <= size.x - 6.0 and not right.intersects(compass_zone):
+			rect = right
+		else:
+			rect = Rect2(pos.x - r - 10.0 - w, pos.y - 7.0, w, 14.0)
+	else:
+		rect = above
+	draw_rect(rect, Color(0.06, 0.07, 0.09, 0.93), true)
+	draw_rect(rect, Color(col.r, col.g, col.b, 0.75), false, 1.0)
+	draw_string(font, Vector2(rect.position.x + 6.0, rect.position.y + 11.0), text,
+		HORIZONTAL_ALIGNMENT_LEFT, w, fs, col)
+	if above_mode:
+		var y: float = rect.end.y
+		draw_colored_polygon(PackedVector2Array([
+			Vector2(pos.x - 4, y), Vector2(pos.x + 4, y), Vector2(pos.x, y + 6)]), col)
 
 func _draw_title_watermark() -> void:
 	var fs: int = 64
@@ -157,10 +408,13 @@ func _draw_river() -> void:
 	draw_polyline(pts, WATER_DARK, 44.0, true)
 	draw_polyline(pts, WATER, 34.0, true)
 	draw_polyline(pts, Color(0.39, 0.56, 0.62, 0.20), 1.5, true)
-	# блики на воде
-	for i in range(2, pts.size() - 2, 2):
+	# блики на воде — медленно плывут вдоль русла
+	for i in range(1, pts.size() - 1):
 		var a: Vector2 = pts[i]
-		draw_line(a + Vector2(6, 0), a + Vector2(15, 2), Color(0.55, 0.72, 0.78, 0.10), 1.0, true)
+		var shift: float = sin(_time * 0.9 + i * 1.3) * 6.0 if ambient else 0.0
+		var alpha: float = (0.08 + 0.06 * (0.5 + 0.5 * sin(_time * 1.4 + i))) if ambient else 0.10
+		draw_line(a + Vector2(5 + shift, 0), a + Vector2(15 + shift, 2),
+			Color(0.55, 0.72, 0.78, alpha), 1.0, true)
 	# подпись реки вдоль русла
 	draw_set_transform(Vector2(size.x * 0.675, size.y * 0.43), PI / 2.0, Vector2.ONE)
 	draw_string(font, Vector2(-70, 0), "р. Мискатоник", HORIZONTAL_ALIGNMENT_CENTER, 140, 9,
@@ -238,8 +492,6 @@ func _draw_street(district: Dictionary) -> void:
 			Color(0.85, 0.78, 0.42, 0.05 + 0.06 * pulse))
 		draw_arc(center, r + 10.0 + pulse * 2.0, 0.0, TAU, 40,
 			Color("#e8d98a"), 2.0 + 1.6 * pulse, true)
-	if active_node == sid:
-		draw_arc(center, r + 14.0, 0.0, TAU, 40, Color("#fff3c4"), 2.0, true)
 	if flash_time > 0.0 and flash_id == sid:
 		var fc: Color = Color("#7fd18a") if flash_ok else Color("#e07a7a")
 		var k: float = flash_time / 0.55
@@ -269,8 +521,6 @@ func _draw_location(node_id: String) -> void:
 			Color(0.85, 0.78, 0.42, 0.04 + 0.06 * pulse))
 		draw_arc(pos, r + 10.0 + pulse * 2.0, 0.0, TAU, 48,
 			Color("#e8d98a"), 2.0 + 1.6 * pulse, true)
-	if active_node == node_id:
-		draw_arc(pos, r + 14.0, 0.0, TAU, 48, Color("#fff3c4"), 2.0, true)
 	if flash_time > 0.0 and flash_id == node_id:
 		var fc: Color = Color("#7fd18a") if flash_ok else Color("#e07a7a")
 		var k: float = flash_time / 0.55
@@ -279,12 +529,35 @@ func _draw_location(node_id: String) -> void:
 	if is_hover:
 		draw_arc(pos, r + 5.0, 0.0, TAU, 40, Color(1, 1, 1, 0.35), 2.0, true)
 	if n.gate != null:
-		draw_arc(pos, r + 4.5, 0.0, TAU, 44, Color("#b06bd7"), 3.0, true)
-		draw_circle(pos + Vector2(0, -r - 5.0), 5.0, Color("#b06bd7"))
+		var gp: float = 0.5 + 0.5 * sin(_time * 2.6 + float(node_id.hash() % 100) * 0.1)
+		if ambient:
+			draw_circle(pos, r + 9.0 + gp * 5.0, Color(0.69, 0.42, 0.84, 0.035 + 0.045 * gp),
+				true, -1.0, true)
+		draw_arc(pos, r + 4.5 + gp * 1.5, 0.0, TAU, 44, Color(0.69, 0.42, 0.84, 0.85), 3.0, true)
+		draw_circle(pos + Vector2(0, -r - 5.0), 5.0 + gp * 1.5, Color("#b06bd7"))
 	elif n.sealed:
+		var sp: float = 0.5 + 0.5 * sin(_time * 2.0 + float(node_id.hash() % 100) * 0.1)
+		if ambient:
+			draw_circle(pos, r + 8.0 + sp * 4.0, Color(0.84, 0.77, 0.42, 0.03 + 0.04 * sp),
+				true, -1.0, true)
 		draw_arc(pos, r + 4.5, 0.0, TAU, 44, Color("#d7c46b"), 3.0, true)
 		_draw_star(pos + Vector2(0, -r - 5.0), 5.0, Color("#d7c46b"))
+	if ambient and n.monsters.size() > 0:
+		var mp: float = 0.5 + 0.5 * sin(_time * 3.1)
+		draw_circle(pos, r + 7.0 + mp * 3.0, Color(0.72, 0.30, 0.28, 0.03 + 0.04 * mp),
+			true, -1.0, true)
 	var border: Color = Color("#8f7b43")
+	match str(n.special):
+		"heal":
+			border = Color("#7fb36a")
+		"sanity":
+			border = Color("#6f9fd0")
+		"clue":
+			border = Color("#6fb6c9")
+		"ally":
+			border = Color("#c98fb0")
+	if bool(n.shop):
+		border = Color("#c9a227")
 	if n.shop and state.terror >= 6:
 		border = Color("#5d5d5d")
 	draw_circle(pos, r + 2.0, Color(0.05, 0.06, 0.08, 0.95), true, -1.0, true)
@@ -298,7 +571,7 @@ func _draw_tokens(anchor: Vector2, n: Dictionary, radius: float) -> void:
 	for inv in state.investigators:
 		if inv.alive and inv.other_world == "" and inv.node == n.id:
 			items.append({"text": inv.code, "color": Color(inv.get("color", "#ffffff")),
-				"kind": "inv", "delayed": inv.delayed})
+				"kind": "inv", "delayed": inv.delayed, "id": inv.id})
 	if n.clues > 0:
 		items.append({"text": str(n.clues), "color": Color("#3f8fb3"), "kind": "clue"})
 	if n.monsters.size() > 0:
@@ -308,13 +581,26 @@ func _draw_tokens(anchor: Vector2, n: Dictionary, radius: float) -> void:
 	var total: float = items.size() * (radius * 2.0 + 2.0)
 	var x: float = anchor.x - total / 2.0 + radius
 	for item in items:
-		draw_circle(Vector2(x, anchor.y), radius + 1.5, Color("#0b0e12"), true, -1.0, true)
-		draw_circle(Vector2(x, anchor.y), radius, item.color, true, -1.0, true)
+		var cx := Vector2(x, anchor.y)
+		if ambient and item.kind == "clue":
+			var tw: float = 0.5 + 0.5 * sin(_time * 3.0 + x * 0.08)
+			draw_circle(cx, radius + 3.0 + tw * 2.5,
+				Color(0.31, 0.62, 0.78, 0.04 + 0.07 * tw), true, -1.0, true)
+		elif ambient and item.kind == "monster":
+			var mp: float = 0.5 + 0.5 * sin(_time * 3.6 + x * 0.08)
+			draw_circle(cx, radius + 3.0 + mp * 2.5,
+				Color(0.66, 0.26, 0.25, 0.04 + 0.07 * mp), true, -1.0, true)
+		draw_circle(cx, radius + 1.5, Color("#0b0e12"), true, -1.0, true)
+		draw_circle(cx, radius, item.color, true, -1.0, true)
 		var fs: int = int(radius * 1.55)
 		draw_string(font, Vector2(x - 10.0, anchor.y + fs * 0.36),
 			item.text, HORIZONTAL_ALIGNMENT_CENTER, 20.0, fs, Color("#0b0e12"))
+		if item.kind == "inv" and item.get("id", "") == active_inv_id:
+			var ip: float = 0.5 + 0.5 * sin(_time * 4.0)
+			draw_arc(cx, radius + 3.5 + ip * 1.5, 0.0, TAU, 18,
+				Color(1.0, 0.95, 0.77, 0.65 + 0.35 * ip), 2.0, true)
 		if item.kind == "inv" and item.delayed:
-			draw_arc(Vector2(x, anchor.y), radius + 3.0, 0.0, TAU, 16,
+			draw_arc(cx, radius + 3.0, 0.0, TAU, 16,
 				Color("#e8d98a"), 1.5, true)
 		x += radius * 2.0 + 2.0
 

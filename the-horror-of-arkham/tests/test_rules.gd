@@ -24,6 +24,58 @@ func _init() -> void:
 	check(s.nodes.size() == 33, "33 узла поля (9 улиц + 23 локации + небо)")
 	check(s.unstable_nodes().size() == 11, "11 нестабильных локаций")
 
+	# выбор сыщиков игроком: порядок выбора = порядок хода
+	var s_pick = Rules.new()
+	s_pick.setup(3, 5, "cthulhu", ["mary", "joe", "amanda"])
+	check(s_pick.investigators.size() == 3, "выбрано 3 сыщика")
+	check(s_pick.investigators[0].id == "mary", "первым идёт выбранная Сестра Мэри")
+	check(s_pick.investigators[1].id == "joe", "вторым идёт выбранный Джо Даймонд")
+	check(s_pick.investigators[2].id == "amanda", "третьей идёт выбранная Аманда Шарп")
+
+	# стартовое снаряжение не теряется, а даёт бонусы
+	var joe: Dictionary = s_pick.investigators[1]
+	check(joe.items.size() == 2, "у Джо есть револьвер и жетон")
+	check(s_pick.has_item(joe, "pistol"), "у детектива действительно есть револьвер")
+	check(s_pick.item_bonus(joe, "fight") == 1, "револьвер даёт +1 к Бою")
+	check(s_pick.skill(joe, "fight") == s_pick.skill_base(joe, "fight") + 1,
+		"итоговый Бой Джо включает револьвер")
+	check(s_pick.item_bonus(joe, "will") == 1, "жетон даёт +1 к Воле")
+
+	# расходники: аптечка лечит и исчезает
+	var mary: Dictionary = s_pick.investigators[0]
+	check(s_pick.has_item(mary, "medkit"), "у медсестры есть аптечка")
+	mary.health_current = 2
+	var medkit: Dictionary = {}
+	for own in mary.items:
+		if own.id == "medkit":
+			medkit = own
+	var use_msg: String = s_pick.use_item(mary, medkit)
+	check(mary.health_current == 4, "аптечка восстанавливает 2 здоровья")
+	check(not s_pick.has_item(mary, "medkit"), "использованная аптечка исчезает")
+	check(use_msg != "", "использование предмета пишется в журнал")
+
+	# покупка предмета в магазине
+	var buyer: Dictionary = s_pick.investigators[2]
+	buyer.money = 5
+	var bought: bool = s_pick.buy_item(buyer, DC.item_by_id("knife"))
+	check(bought and buyer.money == 3, "покупка списывает цену предмета")
+	check(s_pick.has_item(buyer, "knife"), "купленный нож попадает в инвентарь")
+	var knife: Dictionary = {}
+	for own in buyer.items:
+		if own.id == "knife":
+			knife = own
+	s_pick.sell_item(buyer, knife)
+	check(not s_pick.has_item(buyer, "knife"), "проданный предмет уходит из инвентаря")
+	check(buyer.money == 5, "продажа возвращает $2")
+
+	var bought_again: bool = s_pick.buy_item(buyer, DC.item_by_id("knife"))
+	check(bought_again, "можно купить предмет снова")
+	for own in buyer.items:
+		if own.id == "knife":
+			knife = own
+	s_pick.drop_item(buyer, knife)
+	check(not s_pick.has_item(buyer, "knife"), "предмет можно выбросить")
+
 	var clues: int = 0
 	for nid in s.unstable_nodes():
 		clues += s.nodes[nid].clues

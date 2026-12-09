@@ -41,12 +41,13 @@ var log_lines: Array = []
 
 # ---------------------------------------------------------------- подготовка
 
-func setup(player_count: int, seed_value: int = 0, ancient_id: String = "") -> void:
+func setup(player_count: int, seed_value: int = 0, ancient_id: String = "",
+		investigator_ids: Array = []) -> void:
 	rng.seed = seed_value if seed_value != 0 else int(Time.get_unix_time_from_system())
 	_build_nodes()
 	_build_decks()
 	_choose_ancient(ancient_id)
-	_create_investigators(player_count)
+	_create_investigators(player_count, investigator_ids)
 	_place_initial_clues()
 	doom = 0
 	terror = 0
@@ -129,25 +130,45 @@ func _choose_ancient(ancient_id: String) -> void:
 	if ancient.is_empty():
 		ancient = DC.ANCIENTS[rng.randi_range(0, DC.ANCIENTS.size() - 1)].duplicate(true)
 
-func _create_investigators(player_count: int) -> void:
+func _create_investigators(player_count: int, investigator_ids: Array = []) -> void:
+	var chosen: bool = not investigator_ids.is_empty()
 	var pool: Array = []
-	for inv in DC.INVESTIGATORS:
-		pool.append(inv.duplicate(true))
-	_shuffle(pool)
+	if chosen:
+		# выбранные игроком сыщики идут в заданном порядке (он же порядок хода)
+		for inv_id in investigator_ids:
+			var picked: Dictionary = DC.investigator_by_id(str(inv_id))
+			if not picked.is_empty():
+				pool.append(picked.duplicate(true))
+		if pool.size() < player_count:
+			var taken: Array = []
+			for inv in pool:
+				taken.append(inv.id)
+			for inv in DC.INVESTIGATORS:
+				if pool.size() >= player_count:
+					break
+				if not taken.has(inv.id):
+					pool.append(inv.duplicate(true))
+	else:
+		for inv in DC.INVESTIGATORS:
+			pool.append(inv.duplicate(true))
+		_shuffle(pool)
 	investigators = []
 	for i in player_count:
-		var inv: Dictionary = pool.pop_back()
+		if pool.is_empty():
+			break
+		var inv: Dictionary = pool.pop_front() if chosen else pool.pop_back()
 		inv["seat"] = i
 		inv["max_health"] = inv.health
 		inv["max_sanity"] = inv.sanity
 		inv["health_current"] = inv.health
 		inv["sanity_current"] = inv.sanity
 		inv["clues"] = 0
+		var starting_items: Array = inv.get("items", []).duplicate()
 		inv["items"] = []
-		for item_id in inv.get("items", []):
-			var item: Dictionary = DC.item_by_id(item_id)
+		for item_id in starting_items:
+			var item: Dictionary = DC.item_by_id(str(item_id))
 			if not item.is_empty():
-				inv.items.append(item)
+				inv.items.append(item.duplicate(true))
 		inv["node"] = inv.start
 		inv["other_world"] = ""
 		inv["zone"] = 0
@@ -227,6 +248,87 @@ func skill(inv: Dictionary, key: String) -> int:
 		if item.get("skill", "") == key:
 			value += int(item.get("bonus", 0))
 	return max(0, value)
+
+func item_bonus(inv: Dictionary, key: String) -> int:
+	return skill(inv, key) - skill_base(inv, key)
+
+func has_item(inv: Dictionary, item_id: String) -> bool:
+	for item in inv.items:
+		if str(item.get("id", "")) == item_id:
+			return true
+	return false
+
+func usable_items(inv: Dictionary) -> Array:
+	var res: Array = []
+	for item in inv.items:
+		if str(item.get("use", "")) != "":
+			res.append(item)
+	return res
+
+func item_price(item: Dictionary) -> int:
+	return max(1, int(item.get("price", 2)))
+
+func buy_item(inv: Dictionary, item: Dictionary) -> bool:
+	var price: int = item_price(item)
+	if inv.money < price:
+		return false
+	inv.money -= price
+	inv.items.append(item.duplicate(true))
+	add_log("%s покупает: %s ($%d)." % [inv.name, item.get("name", "?"), price])
+	return true
+
+func sell_item(inv: Dictionary, item: Dictionary) -> String:
+	var price: int = 2
+	_remove_item(inv, item)
+	inv.money += price
+	var text: String = "%s продаёт %s за $%d." % [inv.name, item.get("name", "?"), price]
+	add_log(text)
+	return text
+
+func drop_item(inv: Dictionary, item: Dictionary) -> String:
+	_remove_item(inv, item)
+	var text: String = "%s выбрасывает %s." % [inv.name, item.get("name", "?")]
+	add_log(text)
+	return text
+
+func use_item(inv: Dictionary, item: Dictionary) -> String:
+	var use: String = str(item.get("use", ""))
+	if use == "":
+		return ""
+	var name: String = str(item.get("name", "предмет"))
+	var value: int = int(item.get("value", 1))
+	var text: String = ""
+	match use:
+		"heal":
+			var before_h: int = int(inv.health_current)
+			heal(inv, "health", value)
+			text = "%s использует %s: +%d здоровья." % [
+				inv.name, name, int(inv.health_current) - before_h]
+		"sanity":
+			var before_s: int = int(inv.sanity_current)
+			heal(inv, "sanity", value)
+			text = "%s использует %s: +%d рассудка." % [
+				inv.name, name, int(inv.sanity_current) - before_s]
+		"restore":
+			var bh: int = int(inv.health_current)
+			var bs: int = int(inv.sanity_current)
+			heal(inv, "health", value)
+			heal(inv, "sanity", value)
+			text = "%s использует %s: +%d здоровья, +%d рассудка." % [
+				inv.name, name, int(inv.health_current) - bh,
+				int(inv.sanity_current) - bs]
+		_:
+			return ""
+	_remove_item(inv, item)
+	add_log(text)
+	return text
+
+func _remove_item(inv: Dictionary, item: Dictionary) -> void:
+	var item_id: String = str(item.get("id", ""))
+	for i in inv.items.size():
+		if str(inv.items[i].get("id", "")) == item_id:
+			inv.items.remove_at(i)
+			return
 
 func pair_sum(inv: Dictionary, key: String) -> int:
 	return int(inv.pairs.get(key, 6))
@@ -659,7 +761,13 @@ func apply_effect(inv: Dictionary, effect: Dictionary) -> Array:
 			"item":
 				var gained: Dictionary = gain_random_item(inv)
 				if not gained.is_empty():
-					msgs.append("Найдено: %s (%s)." % [gained.name, DC.SKILLS[gained.skill]])
+					var item_label: String = str(gained.get("name", "предмет"))
+					if str(gained.get("skill", "")) != "":
+						item_label += " (+%d %s)" % [int(gained.get("bonus", 0)),
+							DC.SKILLS[str(gained.skill)]]
+					elif str(gained.get("use", "")) != "":
+						item_label += " (расходник)"
+					msgs.append("Найдено: %s." % item_label)
 			"nothing":
 				pass
 	return msgs
