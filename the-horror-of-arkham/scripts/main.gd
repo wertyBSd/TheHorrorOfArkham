@@ -1360,9 +1360,35 @@ func _sync_log() -> void:
 		return
 	while _log_printed < state.log_lines.size():
 		var line: String = str(state.log_lines[_log_printed])
-		log_view.append_text("[color=#a8adb5]%s[/color]\n" % line)
+		log_view.append_text(_log_line_bbcode(line) + "\n")
 		_log_printed += 1
 	log_view.scroll_to_line(max(0, log_view.get_line_count() - 1))
+
+# выделение важных строк журнала цветом и жирным — игроку проще следить за сюжетом
+func _log_line_bbcode(line: String) -> String:
+	# разделители раундов: «--- Раунд N ---»
+	if line.begins_with("---") and line.ends_with("---"):
+		return "[b][color=#e0cd7a]%s[/color][/b]" % line
+	# фазы хода и Карта Мифа — важные вехи, выделяем жирным
+	var low: String = line.to_lower()
+	if low.begins_with("фаза") or low.begins_with("карта мифа"):
+		return "[b][color=#9fb6d6]%s[/color][/b]" % line
+	# плохие события
+	for bad in ["погиб", "безысходность", "ужас раст", "врата открыв",
+			"открываются врата", "вы теряете", "получает ранени",
+			"теряет рассудок", "не смог уйти", "получает удар",
+			"затягивает", "пробуждается", "теряет остаток", "не хватает денег",
+			"потерян во времени", "тварь", "не выдерживает"]:
+		if bad in low:
+			return "[color=#d05a52]%s[/color]" % line
+	# хорошие события
+	for good in ["подбирает улики", "находит улику", "восстанавливает",
+			"покупает", "побеждает", "уклоняется", "избегает боя",
+			"трофеев-врат", "трофеи-монстры", "возвращается", "нанял",
+			"союзника", "запечатыва", "закрывает врата"]:
+		if good in low:
+			return "[color=#8fce9e]%s[/color]" % line
+	return "[color=#a8adb5]%s[/color]" % line
 
 func _clear(node: Node) -> void:
 	for c in node.get_children():
@@ -1975,11 +2001,19 @@ func _investigator_panel(inv: Dictionary) -> PanelContainer:
 	head.add_theme_color_override("font_color", Color(color))
 	vb.add_child(head)
 
-	var stats := Label.new()
-	stats.text = "Здоровье %d/%d · Рассудок %d/%d · Улики %d · $%d" % [
-		inv.health_current, inv.max_health, inv.sanity_current, inv.max_sanity, inv.clues, inv.money]
-	stats.add_theme_font_size_override("font_size", 12)
+	var stats := RichTextLabel.new()
+	stats.bbcode_enabled = true
+	stats.fit_content = true
+	stats.scroll_active = false
+	stats.custom_minimum_size = Vector2(0, 18)
+	stats.add_theme_font_size_override("normal_font_size", 12)
+	stats.append_text(_stats_bbcode(inv))
 	vb.add_child(stats)
+
+	# объяснение фокуса при первом просмотре карточки сыщика
+	if not state.log_lines.any(func(l): return str(l).contains("Фокус — это")):
+		state.add_log("Фокус — это очки тренировки: тратятся в фазу Передышки на повышение навыков (см. панель отдыха).")
+		_sync_log()
 
 	var sk := Label.new()
 	sk.text = "Ск %d · Скр %d · Бой %d · Воля %d · Зн %d · Уд %d" % [
@@ -2023,6 +2057,18 @@ func _investigator_panel(inv: Dictionary) -> PanelContainer:
 	trophies.add_theme_color_override("font_color", Color("#7f8790"))
 	vb.add_child(trophies)
 	return panel
+
+# строка характеристик с цветными полосками здоровья/рассудка и фокусом
+func _stats_bbcode(inv: Dictionary) -> String:
+	var hp: int = int(inv.health_current)
+	var hpm: int = int(inv.max_health)
+	var sn: int = int(inv.sanity_current)
+	var snm: int = int(inv.max_sanity)
+	var focus_left: int = int(inv.get("focus_left", inv.get("focus", 0)))
+	return "HP %s %d/%d · SAN %s %d/%d · Улики [b]%d[/b] · $[b]%d[/b] · Фокус [b]%d[/b]" % [
+		_progress(hp, hpm, "#6fbf73"), hp, hpm,
+		_progress(sn, snm, "#8fa8e8"), sn, snm,
+		int(inv.clues), int(inv.money), focus_left]
 
 func _item_type_name(item: Dictionary) -> String:
 	match str(item.get("type", "tool")):
