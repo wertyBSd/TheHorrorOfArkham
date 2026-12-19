@@ -4,6 +4,7 @@ extends Control
 signal node_clicked(node_id: String)
 
 const DB := preload("res://scripts/data_board.gd")
+const ArtScript := preload("res://scripts/art.gd")
 
 const DISTRICT_COLORS := [
 	Color("#7fc8a9"), Color("#b39ddb"), Color("#89c2e8"),
@@ -36,6 +37,7 @@ var region_rects: Dictionary = {}
 var name_rects: Dictionary = {}
 var district_color: Dictionary = {}
 var font: Font
+var loc_tex: Dictionary = {}
 var _time: float = 0.0
 var _redraw_accum: float = 0.0
 var _vignette_tex: GradientTexture2D = null
@@ -93,8 +95,27 @@ func setup(game_state) -> void:
 	state = game_state
 	if font == null:
 		font = ThemeDB.fallback_font
+	_preload_art()
 	_layout()
 	queue_redraw()
+
+func _preload_art() -> void:
+	# арт-картинки локаций (если лежат в assets/art/locations/)
+	loc_tex.clear()
+	for district in DB.DISTRICTS:
+		for loc in district.locations:
+			var tex: Texture2D = ArtScript.location(str(loc.id))
+			if tex != null:
+				loc_tex[str(loc.id)] = tex
+	# подстраховка: если редактор не импортировал PNG, читаем файлы напрямую
+	for nid in state.nodes.keys():
+		if loc_tex.has(nid) or str(nid).begins_with("street_") or str(nid) == "sky":
+			continue
+		var path: String = "res://assets/art/locations/%s.png" % nid
+		if FileAccess.file_exists(path):
+			var img: Image = Image.load_from_file(ProjectSettings.globalize_path(path))
+			if img != null and not img.is_empty():
+				loc_tex[nid] = ImageTexture.create_from_image(img)
 
 func set_reachable(ids: Array) -> void:
 	reachable = ids.duplicate()
@@ -561,10 +582,33 @@ func _draw_location(node_id: String) -> void:
 	if n.shop and state.terror >= 6:
 		border = Color("#5d5d5d")
 	draw_circle(pos, r + 2.0, Color(0.05, 0.06, 0.08, 0.95), true, -1.0, true)
-	draw_arc(pos, r + 1.0, 0.0, TAU, 40, border, 2.0, true)
-	draw_circle(pos, r - 1.0, Color("#141a20"), true, -1.0, true)
+	_draw_node_icon(node_id, pos, r, border)
 	_draw_tokens(pos + Vector2(0, r - 8.0), n, 6.0)
 	_draw_wrapped_name(node_id, pos, r)
+
+func _draw_node_icon(node_id: String, pos: Vector2, r: float, border: Color) -> void:
+	# «медальон» локации: арт внутри круга или читаемый значок типа
+	draw_circle(pos, r - 1.0, Color("#141a20"), true, -1.0, true)
+	var tex: Texture2D = loc_tex.get(node_id)
+	if tex != null:
+		# картинка вписана в круг целиком (aspect_keep), чтобы не обрезать здания
+		var dst := Rect2(pos.x - r + 2.5, pos.y - r + 2.5, (r - 2.5) * 2.0, (r - 2.5) * 2.0)
+		draw_texture_rect(tex, dst, false, Color(1, 1, 1, 0.96),
+			Texture2D.TR_FILTER_LINEAR_WITH_MIPMAPS, true)
+	else:
+		# значок типа локации, чтобы узлы различались без картинок
+		var glyph: String = "•"
+		match str(state.nodes[node_id].special):
+			"heal": glyph = "+"
+			"sanity": glyph = "☾"
+			"clue": glyph = "★"
+			"ally": glyph = "@"
+		if bool(state.nodes[node_id].shop):
+			glyph = "$"
+		var fs: int = int(r * 1.15)
+		draw_string(font, Vector2(pos.x - r, pos.y + fs * 0.38), glyph,
+			HORIZONTAL_ALIGNMENT_CENTER, r * 2.0, fs, Color(border.r, border.g, border.b, 0.95))
+	draw_arc(pos, r + 1.0, 0.0, TAU, 40, border, 2.0, true)
 
 func _draw_tokens(anchor: Vector2, n: Dictionary, radius: float) -> void:
 	var items: Array = []
